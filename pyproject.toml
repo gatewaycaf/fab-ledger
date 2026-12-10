@@ -1,0 +1,20 @@
+[project]
+name = "fab-ledger"
+version = "1.0.0"
+description = "Fab Ledger Account Book"
+requires-python = ">=3.9"
+dependencies = [
+    "flet",
+    "pillow",
+    "fpdf2",
+    "openpyxl"
+]
+
+[tool.flet]
+org = "com.fabledger"
+product = "Fab Ledger"
+company = "Fab Ledger"
+copyright = "Copyright (C) 2026"
+
+[tool.flet.app]
+path = "."
