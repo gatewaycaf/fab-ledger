@@ -16,7 +16,7 @@ jobs:
       - name: Install Flet and Build APK
         run: |
           pip install flet pillow fpdf2 openpyxl
-          flet build apk
+          flet build apk --split-per-abi
       - name: Upload APK
         uses: actions/upload-artifact@v4
         with:
