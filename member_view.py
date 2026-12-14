@@ -1,8 +1,8 @@
+import os
 import flet as ft
 import urllib.parse
-import webbrowser
 from datetime import datetime
-from reports_helper import get_setting, get_member_summary, generate_member_image, generate_member_pdf
+from reports_helper import get_setting, get_member_summary, generate_member_reports, generate_receipt_image
 
 def build_member_page(page, conn, cursor, m_id, show_home_callback, show_snackbar_callback):
     page.controls.clear()
@@ -13,105 +13,83 @@ def build_member_page(page, conn, cursor, m_id, show_home_callback, show_snackba
     m_name, m_phone, m_cat, m_offer = cursor.fetchone()
     cr, dr, bal, _ = get_member_summary(cursor, m_id)
 
-    def share_image_report(e):
-        generate_member_image(m_id, m_name, m_phone, m_cat, m_offer)
-        msg = f"*{assoc_name}*\nName: {m_name}\nCredit: {curr} {cr:,.2f}\nDebit: {curr} {dr:,.2f}\n*Balance: {curr} {bal:,.2f}*"
-        encoded_msg = urllib.parse.quote(msg)
+    def share_whatsapp(e):
+        today_str = datetime.now().strftime("%d-%m-%Y %I:%M %p")
+        msg = (
+            f"*{assoc_name}*\n"
+            f"Date: {today_str}\n"
+            f"Name: {m_name}\n"
+            f"Total Credit: {curr} {cr:,.2f}\n"
+            f"Total Debit: {curr} {dr:,.2f}\n"
+            f"*Net Balance: {curr} {bal:,.2f}*\n\n"
+            f"_With Thanks,_\n*{assoc_name}*"
+        )
+        encoded = urllib.parse.quote(msg)
         phone_clean = "".join(filter(str.isdigit, m_phone or ""))
-        wa_url = f"https://wa.me{phone_clean}?text={encoded_msg}" if phone_clean else f"https://wa.me{encoded_msg}"
-        webbrowser.open(wa_url)
-        show_snackbar_callback("Image Receipt saved & opening WhatsApp!")
+        s = chr(47)
+        target_url = f"https:{s}{s}wa.me{s}{phone_clean}?text={encoded}" if phone_clean else f"https:{s}{s}wa.me{s}?text={encoded}"
+        page.run_task(ft.UrlLauncher().launch_url, target_url)
 
-    def share_pdf_report(e):
-        generate_member_pdf(m_id, m_name, m_phone, m_cat, m_offer)
-        show_snackbar_callback("PDF Statement saved in D:\\fab_ledger\\reports")
+    def open_personal_report(e):
+        pdf_p, ex_p = generate_member_reports(m_id, m_name, m_phone, m_cat, m_offer)
+        img_p = generate_receipt_image(m_id, m_name, m_phone, m_cat, m_offer)
+        def handle_file(path):
+            if hasattr(os, "startfile"):
+                os.startfile(path)
+            show_snackbar_callback(f"Saved: {os.path.basename(path)}")
 
-    report_dialog = ft.AlertDialog(
-        title=ft.Text("Share Individual Report"),
-        content=ft.Column([
-            ft.Text("Choose report format:"),
-            ft.Button("Image Receipt + WhatsApp", icon=ft.Icons.IMAGE, bgcolor="#2A9D8F", color=ft.Colors.WHITE, on_click=share_image_report),
-            ft.Button("Download PDF Statement", icon=ft.Icons.PICTURE_AS_PDF, bgcolor="#0F4C5C", color=ft.Colors.WHITE, on_click=share_pdf_report),
-        ], tight=True, spacing=12),
-        actions=[ft.TextButton("Close", on_click=lambda e: setattr(report_dialog, 'open', False) or page.update())]
-    )
-
-    def open_report_options(e):
-        if report_dialog not in page.overlay:
-            page.overlay.append(report_dialog)
-        report_dialog.open = True
+        p_dlg = ft.AlertDialog(
+            title=ft.Text(f"{m_name} - Statement"),
+            content=ft.Column([
+                ft.Text("Select format to save or share:"),
+                ft.Button("Receipt Image (PNG)", icon=ft.Icons.IMAGE, bgcolor="#0F4C5C", color=ft.Colors.WHITE, on_click=lambda e: handle_file(img_p)),
+                ft.Button("PDF Statement", icon=ft.Icons.PICTURE_AS_PDF, bgcolor="#E63946", color=ft.Colors.WHITE, on_click=lambda e: handle_file(pdf_p)),
+                ft.Button("Excel Statement (.xlsx)", icon=ft.Icons.TABLE_CHART, bgcolor="#2A9D8F", color=ft.Colors.WHITE, on_click=lambda e: handle_file(ex_p)),
+            ], tight=True, spacing=10),
+            actions=[ft.TextButton("Close", on_click=lambda e: setattr(p_dlg, 'open', False) or page.update())]
+        )
+        page.overlay.append(p_dlg)
+        p_dlg.open = True
         page.update()
 
-    top_bar = ft.Container(
-        content=ft.Row([
-            ft.IconButton(ft.Icons.ARROW_BACK, icon_color=ft.Colors.WHITE, on_click=lambda e: show_home_callback()),
-            ft.Column([
-                ft.Text(m_name, size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
-                ft.Text(f"{m_cat} • {m_phone or 'No Phone'}", size=11, color="#A8DADC")
-            ], expand=True, spacing=1),
-            ft.IconButton(ft.Icons.SHARE, icon_color=ft.Colors.WHITE, tooltip="Share Statement", on_click=open_report_options),
-            ft.IconButton(ft.Icons.HOME, icon_color=ft.Colors.WHITE, tooltip="Main Page", on_click=lambda e: show_home_callback()),
-        ]),
-        bgcolor="#0F4C5C", padding=ft.Padding(5, 8, 8, 8)
-    )
-
-    summary_box = ft.Container(
-        content=ft.Row([
-            ft.Column([
-                ft.Text("Total Credit (വരവ്)", size=11, color=ft.Colors.GREY_700),
-                ft.Text(f"{curr} {cr:,.2f}", size=14, weight=ft.FontWeight.BOLD, color="#2A9D8F")
-            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
-            ft.VerticalDivider(),
-            ft.Column([
-                ft.Text("Total Debit (ചെലവ്)", size=11, color=ft.Colors.GREY_700),
-                ft.Text(f"{curr} {dr:,.2f}", size=14, weight=ft.FontWeight.BOLD, color="#E63946")
-            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
-            ft.VerticalDivider(),
-            ft.Column([
-                ft.Text("Balance (ബാക്കി)", size=11, color=ft.Colors.GREY_700),
-                ft.Text(f"{curr} {bal:,.2f}", size=15, weight=ft.FontWeight.BOLD, color="#0F4C5C")
-            ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
-        ]),
-        bgcolor=ft.Colors.WHITE, padding=12, margin=ft.Margin(12, 12, 12, 4), border_radius=10,
-        shadow=ft.BoxShadow(blur_radius=3, color=ft.Colors.BLACK_12)
-    )
-
-    cursor.execute("SELECT id, type, amount, note, date FROM transactions WHERE member_id = ? ORDER BY id DESC", (m_id,))
-    txns = cursor.fetchall()
-    txn_list = ft.ListView(expand=True, spacing=8, padding=12)
-
-    def delete_txn(tid):
-        cursor.execute("DELETE FROM transactions WHERE id = ?", (tid,))
-        conn.commit()
-        build_member_page(page, conn, cursor, m_id, show_home_callback, show_snackbar_callback)
-
-    for tid, t_type, amt, note, dt in txns:
-        is_cr = (t_type == 'CR')
-        txn_list.controls.append(
-            ft.Container(
-                content=ft.Row([
-                    ft.Column([
-                        ft.Text(dt, size=11, color=ft.Colors.GREY_600),
-                        ft.Text(note if note else ("Received (വരവ്)" if is_cr else "Paid (ചെലവ്)"), size=14, weight=ft.FontWeight.W_500)
-                    ], expand=True),
-                    ft.Text(f"{'+ ' if is_cr else '- '}{curr} {amt:,.2f}", color="#2A9D8F" if is_cr else "#E63946", weight=ft.FontWeight.BOLD, size=15),
-                    ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_size=18, icon_color=ft.Colors.GREY_400, on_click=lambda e, x=tid: delete_txn(x))
-                ]),
-                padding=10, bgcolor=ft.Colors.WHITE, border_radius=8
-            )
+    def confirm_delete(tid, amt, note):
+        c_dlg = ft.AlertDialog(
+            title=ft.Text("Confirm Delete"),
+            content=ft.Text(f"Are you sure you want to delete this entry ({curr} {amt:,.2f} - {note or 'No note'})?"),
+            actions=[
+                ft.TextButton("Cancel", on_click=lambda e: setattr(c_dlg, 'open', False) or page.update()),
+                ft.Button("Delete", bgcolor="#E63946", color=ft.Colors.WHITE, on_click=lambda e: (
+                    cursor.execute("DELETE FROM transactions WHERE id = ?", (tid,)),
+                    conn.commit(),
+                    setattr(c_dlg, 'open', False),
+                    page.update(),
+                    build_member_page(page, conn, cursor, m_id, show_home_callback, show_snackbar_callback)
+                ))
+            ]
         )
+        page.overlay.append(c_dlg)
+        c_dlg.open = True
+        page.update()
 
-    def open_txn_dialog(t_type):
-        amt_in = ft.TextField(label=f"Amount ({curr})", keyboard_type=ft.KeyboardType.NUMBER)
-        note_in = ft.TextField(label="Description / Note")
+    def open_txn_dialog(t_type, edit_data=None):
+        is_edit = edit_data is not None
+        now_str = edit_data[4] if is_edit else datetime.now().strftime("%d/%m/%Y %I:%M %p")
+        type_dd = ft.Dropdown(
+            label="Type", value=edit_data[1] if is_edit else t_type,
+            options=[ft.dropdown.Option("CR", "Credit (+)"), ft.dropdown.Option("DR", "Debit (-)")]
+        )
+        amt_in = ft.TextField(label=f"Amount ({curr})", value=str(edit_data[2]) if is_edit else "", keyboard_type=ft.KeyboardType.NUMBER, autofocus=True)
+        date_in = ft.TextField(label="Date & Time", value=now_str)
+        note_in = ft.TextField(label="Description / Note", value=edit_data[3] if is_edit else "")
 
         def save_txn(e):
             try:
                 val = float(amt_in.value)
                 if val > 0:
-                    now = datetime.now().strftime("%d/%m/%Y %I:%M %p")
-                    cursor.execute("INSERT INTO transactions (member_id, type, amount, note, date) VALUES (?, ?, ?, ?, ?)",
-                                   (m_id, t_type, val, note_in.value.strip(), now))
+                    if is_edit:
+                        cursor.execute("UPDATE transactions SET type = ?, amount = ?, note = ?, date = ? WHERE id = ?", (type_dd.value, val, note_in.value.strip(), date_in.value.strip(), edit_data[0]))
+                    else:
+                        cursor.execute("INSERT INTO transactions (member_id, type, amount, note, date) VALUES (?, ?, ?, ?, ?)", (m_id, type_dd.value, val, note_in.value.strip(), date_in.value.strip()))
                     conn.commit()
                     t_dialog.open = False
                     page.update()
@@ -119,29 +97,71 @@ def build_member_page(page, conn, cursor, m_id, show_home_callback, show_snackba
             except (ValueError, TypeError):
                 pass
 
-        title_t = "Credit / Received (വരവ്)" if t_type == 'CR' else "Debit / Paid (ചെലവ്)"
-        btn_c = "#2A9D8F" if t_type == 'CR' else "#E63946"
-
         t_dialog = ft.AlertDialog(
-            title=ft.Text(title_t),
-            content=ft.Column([amt_in, note_in], tight=True),
+            title=ft.Text("Edit Entry" if is_edit else ("Credit (+)" if t_type == 'CR' else "Debit (-)")),
+            content=ft.Column([type_dd, amt_in, date_in, note_in], tight=True),
             actions=[
                 ft.TextButton("Cancel", on_click=lambda e: setattr(t_dialog, 'open', False) or page.update()),
-                ft.Button("Save", on_click=save_txn, bgcolor=btn_c, color=ft.Colors.WHITE)
+                ft.Button("Update" if is_edit else "Save", on_click=save_txn, bgcolor="#0F4C5C" if is_edit else ("#2A9D8F" if t_type == 'CR' else "#E63946"), color=ft.Colors.WHITE)
             ]
         )
-        if t_dialog not in page.overlay:
-            page.overlay.append(t_dialog)
+        page.overlay.append(t_dialog)
         t_dialog.open = True
         page.update()
 
-    bottom_btns = ft.Container(
+    top_bar = ft.Container(
         content=ft.Row([
-            ft.Button("CREDIT / വരവ് (+)", bgcolor="#2A9D8F", color=ft.Colors.WHITE, expand=True, height=45, on_click=lambda e: open_txn_dialog('CR')),
-            ft.Button("DEBIT / ചെലവ് (-)", bgcolor="#E63946", color=ft.Colors.WHITE, expand=True, height=45, on_click=lambda e: open_txn_dialog('DR')),
-        ], spacing=12),
-        padding=12, bgcolor=ft.Colors.WHITE
+            ft.IconButton(ft.Icons.ARROW_BACK, icon_color=ft.Colors.WHITE, on_click=lambda e: show_home_callback()),
+            ft.Column([
+                ft.Text(m_name, size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE),
+                ft.Text(f"{m_cat} • {m_phone or 'No Phone'}", size=12, color="#A8DADC")
+            ], expand=True, spacing=1),
+            ft.IconButton(ft.Icons.SEND, icon_color=ft.Colors.WHITE, tooltip="Send to WhatsApp", on_click=share_whatsapp),
+            ft.IconButton(ft.Icons.PICTURE_AS_PDF, icon_color=ft.Colors.WHITE, tooltip="Receipt Image / PDF / Excel", on_click=open_personal_report),
+            ft.IconButton(ft.Icons.HOME, icon_color=ft.Colors.WHITE, tooltip="Main Page", on_click=lambda e: show_home_callback()),
+        ]),
+        bgcolor="#0F4C5C", padding=ft.Padding(5, 8, 8, 8)
     )
 
-    page.add(top_bar, summary_box, txn_list, bottom_btns)
+    summary_box = ft.Container(
+        content=ft.Row([
+            ft.Column([ft.Text("Total Credit", size=12), ft.Text(f"{curr} {cr:,.2f}", size=16, weight=ft.FontWeight.BOLD, color="#2A9D8F")], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
+            ft.VerticalDivider(),
+            ft.Column([ft.Text("Total Debit", size=12), ft.Text(f"{curr} {dr:,.2f}", size=16, weight=ft.FontWeight.BOLD, color="#E63946")], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
+            ft.VerticalDivider(),
+            ft.Column([ft.Text("Balance", size=12), ft.Text(f"{curr} {bal:,.2f}", size=17, weight=ft.FontWeight.BOLD, color="#4CC9F0")], horizontal_alignment=ft.CrossAxisAlignment.CENTER, expand=True),
+        ]),
+        bgcolor=ft.Colors.SURFACE, padding=14, margin=ft.Margin(12, 12, 12, 4), border_radius=10
+    )
+
+    cursor.execute("SELECT id, type, amount, note, date FROM transactions WHERE member_id = ? ORDER BY id DESC", (m_id,))
+    txn_list = ft.ListView(expand=True, spacing=8, padding=12)
+
+    for row in cursor.fetchall():
+        tid, t_type, amt, note, dt = row
+        is_cr = (t_type == 'CR')
+        txn_list.controls.append(
+            ft.Container(
+                content=ft.Row([
+                    ft.Column([
+                        ft.Text(dt, size=12, color=ft.Colors.GREY_500),
+                        ft.Text(note or ("Credit" if is_cr else "Debit"), size=16, weight=ft.FontWeight.W_500)
+                    ], expand=True),
+                    ft.Text(f"{'+ ' if is_cr else '- '}{curr} {amt:,.2f}", color="#2A9D8F" if is_cr else "#E63946", weight=ft.FontWeight.BOLD, size=15),
+                    ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=20, icon_color="#4CC9F0", tooltip="Edit", on_click=lambda e, r=row: open_txn_dialog(r[1], r)),
+                    ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_size=20, icon_color="#E63946", tooltip="Delete", on_click=lambda e, x=tid, a=amt, n=note: confirm_delete(x, a, n))
+                ], spacing=2),
+                padding=12, bgcolor=ft.Colors.SURFACE, border_radius=8
+            )
+        )
+
+    bottom_btns = ft.Container(
+        content=ft.Row([
+            ft.Button("CREDIT (+)", bgcolor="#2A9D8F", color=ft.Colors.WHITE, expand=True, height=48, on_click=lambda e: open_txn_dialog('CR')),
+            ft.Button("DEBIT (-)", bgcolor="#E63946", color=ft.Colors.WHITE, expand=True, height=48, on_click=lambda e: open_txn_dialog('DR')),
+        ], spacing=12),
+        padding=12, bgcolor=ft.Colors.SURFACE
+    )
+
+    page.add(ft.SafeArea(ft.Column([top_bar, summary_box, txn_list, bottom_btns], expand=True, spacing=0), expand=True))
     page.update()
