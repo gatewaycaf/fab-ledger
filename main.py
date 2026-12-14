@@ -1,28 +1,15 @@
 import os
 import flet as ft
-import sqlite3
-from reports_helper import get_setting, get_member_summary, generate_all_reports
+from cloud_db import get_setting, get_all_members, get_all_transactions, delete_member
+from reports_helper import calc_summary, generate_all_reports
 from member_view import build_member_page
 from home_dialogs import open_settings_dialog, open_add_member_dialog
-
-def init_db():
-    conn = sqlite3.connect("fab_ledger_v3.db", check_same_thread=False)
-    cursor = conn.cursor()
-    cursor.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT)")
-    cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('assoc_name', 'Fab Ledger Association')")
-    cursor.execute("INSERT OR IGNORE INTO settings (key, value) VALUES ('currency', 'SAR')")
-    cursor.execute("CREATE TABLE IF NOT EXISTS members (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, phone TEXT, category TEXT DEFAULT 'Donors', offer_info TEXT)")
-    cursor.execute("CREATE TABLE IF NOT EXISTS transactions (id INTEGER PRIMARY KEY AUTOINCREMENT, member_id INTEGER, type TEXT, amount REAL, note TEXT, date TEXT)")
-    conn.commit()
-    return conn
 
 def main(page: ft.Page):
     page.title = "Fab Ledger"
     page.theme_mode = ft.ThemeMode.LIGHT
     page.padding = 0
-    conn = init_db()
-    cursor = conn.cursor()
-    state = {"search": "", "category": "All", "hide_total": False}
+    state = {"search": "", "category": "All", "hide_total": False, "unlocked": False}
 
     def show_snackbar(msg):
         sb = ft.SnackBar(ft.Text(msg, size=15, color=ft.Colors.WHITE), bgcolor="#0F4C5C")
@@ -34,16 +21,48 @@ def main(page: ft.Page):
         page.theme_mode = ft.ThemeMode.DARK if page.theme_mode == ft.ThemeMode.LIGHT else ft.ThemeMode.LIGHT
         show_home()
 
+    def show_pin_screen():
+        page.controls.clear()
+        pin_in = ft.TextField(label="Enter 6-Digit Team PIN", password=True, can_reveal_password=True, max_length=6, keyboard_type=ft.KeyboardType.NUMBER, text_align=ft.TextAlign.CENTER, width=240, autofocus=True)
+        err_txt = ft.Text("", color="#E63946", size=13)
+
+        def verify_pin(e):
+            entered = pin_in.value.strip()
+            saved_pin = get_setting("team_pin") or "123456"
+            if entered == saved_pin and len(entered) == 6:
+                state["unlocked"] = True
+                show_home()
+            else:
+                err_txt.value = "Invalid Team PIN! Access Denied."
+                page.update()
+
+        page.add(
+            ft.SafeArea(
+                ft.Container(
+                    content=ft.Column([
+                        ft.Image(src="icon.png", width=85, height=85, border_radius=16),
+                        ft.Text("Fab Ledger", size=24, weight=ft.FontWeight.BOLD, color="#0F4C5C"),
+                        ft.Text("Authorized Committee Members Only", size=13, color=ft.Colors.GREY_600),
+                        ft.Divider(height=15, color=ft.Colors.TRANSPARENT),
+                        pin_in,
+                        err_txt,
+                        ft.Button("Unlock Ledger", icon=ft.Icons.LOCK_OPEN, bgcolor="#0F4C5C", color=ft.Colors.WHITE, width=240, height=46, on_click=verify_pin)
+                    ], horizontal_alignment=ft.CrossAxisAlignment.CENTER, alignment=ft.MainAxisAlignment.CENTER, spacing=10),
+                    expand=True, alignment=ft.Alignment(0, 0), padding=20
+                ),
+                expand=True
+            )
+        )
+        page.update()
+
     def confirm_delete_member(m_id, m_name):
         d_dlg = ft.AlertDialog(
             title=ft.Text("Delete Person"),
-            content=ft.Text(f"Are you sure you want to delete '{m_name}' and all their entries permanently?"),
+            content=ft.Text(f"Delete '{m_name}' and all their entries permanently?"),
             actions=[
                 ft.TextButton("Cancel", on_click=lambda e: setattr(d_dlg, 'open', False) or page.update()),
                 ft.Button("Delete", bgcolor="#E63946", color=ft.Colors.WHITE, on_click=lambda e: (
-                    cursor.execute("DELETE FROM transactions WHERE member_id = ?", (m_id,)),
-                    cursor.execute("DELETE FROM members WHERE id = ?", (m_id,)),
-                    conn.commit(),
+                    delete_member(m_id),
                     setattr(d_dlg, 'open', False),
                     page.update(),
                     show_home(),
@@ -56,28 +75,37 @@ def main(page: ft.Page):
         page.update()
 
     def show_home():
+        if not state["unlocked"]:
+            show_pin_screen()
+            return
+
         page.controls.clear()
-        assoc_name = get_setting(cursor, "assoc_name")
-        curr = get_setting(cursor, "currency")
+        assoc_name = get_setting("assoc_name") or "Fab Ledger"
+        curr = get_setting("currency") or "INR"
+        team_pin = get_setting("team_pin") or "123456"
 
         header = ft.Container(
             content=ft.Row([
-                ft.Image(src="icon.png", width=42, height=42, border_radius=8),
+                ft.Image(src="icon.png", width=40, height=40, border_radius=8),
                 ft.Column([
-                    ft.Text(assoc_name, size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Text("Fab Ledger Account Book", size=12, color="#A8DADC")
-                ], expand=True, spacing=2),
+                    ft.Text(assoc_name, size=17, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text("Cloud Synced • 5-Member Ledger", size=11, color="#A8DADC")
+                ], expand=True, spacing=1),
+                ft.IconButton(ft.Icons.REFRESH, icon_color=ft.Colors.WHITE, tooltip="Sync Now", on_click=lambda e: (show_home(), show_snackbar("Synced with Cloud!"))),
                 ft.IconButton(ft.Icons.DARK_MODE if page.theme_mode == ft.ThemeMode.LIGHT else ft.Icons.LIGHT_MODE, icon_color=ft.Colors.WHITE, on_click=toggle_theme),
-                ft.IconButton(ft.Icons.SETTINGS, icon_color=ft.Colors.WHITE, on_click=lambda e: open_settings_dialog(page, cursor, conn, assoc_name, curr, show_home))
-            ]),
-            bgcolor="#0F4C5C", padding=ft.Padding(15, 10, 8, 10)
+                ft.IconButton(ft.Icons.SETTINGS, icon_color=ft.Colors.WHITE, on_click=lambda e: open_settings_dialog(page, assoc_name, curr, team_pin, show_home))
+            ], spacing=0),
+            bgcolor="#0F4C5C", padding=ft.Padding(12, 10, 6, 10)
         )
 
         def open_all_report_menu():
             pdf_p, ex_p = generate_all_reports()
             def handle_file(path):
-                if hasattr(os, "startfile"):
-                    os.startfile(path)
+                try:
+                    page.run_task(ft.Share().share_files, [ft.ShareFile(path)])
+                except Exception:
+                    if hasattr(os, "startfile"):
+                        os.startfile(path)
                 show_snackbar(f"Saved: {os.path.basename(path)}")
 
             r_dlg = ft.AlertDialog(
@@ -102,13 +130,15 @@ def main(page: ft.Page):
             bgcolor="#1B6578", padding=ft.Padding(12, 6, 8, 8)
         )
 
-        cursor.execute("SELECT id, name, phone, category, offer_info FROM members ORDER BY id ASC")
+        members = get_all_members()
+        all_txns = get_all_transactions()
         total_cr_all, total_dr_all = 0, 0
         member_cards = ft.ListView(expand=True, spacing=8, padding=ft.Padding(12, 10, 12, 10))
 
-        for idx, row in enumerate(cursor.fetchall(), start=1):
-            m_id, name, phone, cat, offer = row
-            cr, dr, bal, last_dt = get_member_summary(cursor, m_id)
+        for idx, m in enumerate(members, start=1):
+            m_id, name, phone, cat, offer = m["id"], m["name"], m["phone"], m["category"], m["offer_info"]
+            m_txns = [t for t in all_txns if t["member_id"] == m_id]
+            cr, dr, bal, last_dt = calc_summary(m_txns)
             total_cr_all += cr
             total_dr_all += dr
             if state["category"] != "All" and cat != state["category"]:
@@ -133,11 +163,11 @@ def main(page: ft.Page):
                             ft.Text(f"{bal:,.0f}" if not state["hide_total"] else "***", weight=ft.FontWeight.BOLD, size=15, color="#2A9D8F" if bal >= 0 else "#E63946"),
                             ft.Text(cat, size=10, color=ft.Colors.GREY_500)
                         ], horizontal_alignment=ft.CrossAxisAlignment.END, spacing=2),
-                        ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=19, icon_color="#4CC9F0", tooltip="Edit Person", on_click=lambda e, r=row: open_add_member_dialog(page, cursor, conn, show_home, r)),
-                        ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_size=19, icon_color="#E63946", tooltip="Delete Person", on_click=lambda e, mid=m_id, mname=name: confirm_delete_member(mid, mname))
+                        ft.IconButton(ft.Icons.EDIT_OUTLINED, icon_size=19, icon_color="#4CC9F0", on_click=lambda e, r=m: open_add_member_dialog(page, show_home, r)),
+                        ft.IconButton(ft.Icons.DELETE_OUTLINE, icon_size=19, icon_color="#E63946", on_click=lambda e, mid=m_id, mname=name: confirm_delete_member(mid, mname))
                     ], spacing=4),
                     padding=ft.Padding(10, 8, 2, 8), bgcolor=ft.Colors.SURFACE, border_radius=10,
-                    on_click=lambda e, mid=m_id: build_member_page(page, conn, cursor, mid, show_home, show_snackbar)
+                    on_click=lambda e, mid=m_id: build_member_page(page, mid, show_home, show_snackbar)
                 )
             )
 
@@ -148,7 +178,6 @@ def main(page: ft.Page):
             ], scroll=ft.ScrollMode.AUTO, spacing=8),
             padding=ft.Padding(12, 4, 12, 4)
         )
-
         bottom_bar = ft.Container(
             content=ft.Column([
                 ft.Row([ft.Text("Net Balance:", size=14), ft.Text(f"{curr} {(total_cr_all - total_dr_all):,.2f}" if not state["hide_total"] else "******", size=18, weight=ft.FontWeight.BOLD, color="#4CC9F0")], alignment=ft.MainAxisAlignment.CENTER),
@@ -156,7 +185,7 @@ def main(page: ft.Page):
                 ft.Row([
                     ft.Column([ft.Text("Total Credit", size=12), ft.Text(f"{total_cr_all:,.0f}" if not state["hide_total"] else "***", size=16, weight=ft.FontWeight.BOLD, color="#2A9D8F")], expand=True),
                     ft.Column([ft.Text("Total Debit", size=12), ft.Text(f"{total_dr_all:,.0f}" if not state["hide_total"] else "***", size=16, weight=ft.FontWeight.BOLD, color="#E63946")], expand=True),
-                    ft.Button("+ Add Person", bgcolor="#0F4C5C", color=ft.Colors.WHITE, height=45, on_click=lambda e: open_add_member_dialog(page, cursor, conn, show_home))
+                    ft.Button("+ Add Person", bgcolor="#0F4C5C", color=ft.Colors.WHITE, height=45, on_click=lambda e: open_add_member_dialog(page, show_home))
                 ])
             ], spacing=4),
             bgcolor=ft.Colors.SURFACE, padding=ft.Padding(15, 10, 15, 12)
@@ -168,3 +197,4 @@ def main(page: ft.Page):
     show_home()
 
 ft.run(main, assets_dir=os.path.join(os.path.dirname(__file__), "assets"))
+

@@ -5,9 +5,10 @@ description = "Fab Ledger Account Book"
 requires-python = ">=3.9"
 dependencies = [
     "flet",
-    "pillow",
     "fpdf2",
-    "openpyxl"
+    "openpyxl",
+    "pillow",
+    "requests"
 ]
 
 [tool.flet]
