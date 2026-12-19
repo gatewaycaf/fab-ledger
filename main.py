@@ -1,6 +1,11 @@
 import os
+import time
+import tempfile
 import flet as ft
-from cloud_db import get_setting, get_all_members, get_all_transactions, delete_member
+from cloud_db import (
+    get_setting, get_all_members, get_all_transactions,
+    delete_member, sync_in_background, export_backup_json, import_backup_json
+)
 from reports_helper import calc_summary, generate_all_reports
 from member_view import build_member_page
 from home_dialogs import open_settings_dialog, open_add_member_dialog
@@ -17,13 +22,30 @@ def main(page: ft.Page):
         sb.open = True
         page.update()
 
+    import_picker = ft.FilePicker()
+
+    async def pick_import_file(e):
+        files = await import_picker.pick_files(allowed_extensions=["json"])
+        if not files:
+            return
+        try:
+            with open(files[0].path, "r", encoding="utf-8") as f:
+                added_m, added_t = import_backup_json(f.read())
+            show_home()
+            show_snackbar(f"Restored: {added_m} members, {added_t} entries!")
+        except Exception as ex:
+            show_snackbar(f"Import Failed: {ex}")
+
     def toggle_theme(e):
         page.theme_mode = ft.ThemeMode.DARK if page.theme_mode == ft.ThemeMode.LIGHT else ft.ThemeMode.LIGHT
         show_home()
-
     def show_pin_screen():
         page.controls.clear()
-        pin_in = ft.TextField(label="Enter 6-Digit Team PIN", password=True, can_reveal_password=True, max_length=6, keyboard_type=ft.KeyboardType.NUMBER, text_align=ft.TextAlign.CENTER, width=240, autofocus=True)
+        pin_in = ft.TextField(
+            label="Enter 6-Digit Team PIN", password=True, can_reveal_password=True,
+            max_length=6, keyboard_type=ft.KeyboardType.NUMBER,
+            text_align=ft.TextAlign.CENTER, width=240, autofocus=True
+        )
         err_txt = ft.Text("", color="#E63946", size=13)
 
         def verify_pin(e):
@@ -32,6 +54,7 @@ def main(page: ft.Page):
             if entered == saved_pin and len(entered) == 6:
                 state["unlocked"] = True
                 show_home()
+                sync_in_background(on_complete=lambda: show_home() if state["unlocked"] else None)
             else:
                 err_txt.value = "Invalid Team PIN! Access Denied."
                 page.update()
@@ -64,7 +87,6 @@ def main(page: ft.Page):
                 ft.Button("Delete", bgcolor="#E63946", color=ft.Colors.WHITE, on_click=lambda e: (
                     delete_member(m_id),
                     setattr(d_dlg, 'open', False),
-                    page.update(),
                     show_home(),
                     show_snackbar(f"Deleted: {m_name}")
                 ))
@@ -73,6 +95,44 @@ def main(page: ft.Page):
         page.overlay.append(d_dlg)
         d_dlg.open = True
         page.update()
+
+    def open_backup_dialog():
+        def do_export(e):
+            try:
+                json_data = export_backup_json()
+                fname = f"FabLedger_Backup_{time.strftime('%Y%m%d_%H%M')}.json"
+                fpath = os.path.join(tempfile.gettempdir(), fname)
+                with open(fpath, "w", encoding="utf-8") as f:
+                    f.write(json_data)
+                try:
+                    page.run_task(ft.Share().share_files, [ft.ShareFile(fpath)])
+                except Exception:
+                    if hasattr(os, "startfile"):
+                        os.startfile(fpath)
+                show_snackbar(f"Backup Ready: {fname}")
+            except Exception as ex:
+                show_snackbar(f"Export Error: {ex}")
+
+        async def handle_import_click(e):
+            setattr(b_dlg, 'open', False)
+            page.update()
+            await pick_import_file(e)
+
+        b_dlg = ft.AlertDialog(
+            title=ft.Text("Data Backup & Restore"),
+            content=ft.Column([
+                ft.Text("Export full data as JSON or restore from a backup file:", size=13),
+                ft.Button("Export Backup (.json)", icon=ft.Icons.UPLOAD_FILE, bgcolor="#2A9D8F", color=ft.Colors.WHITE, width=230, on_click=do_export),
+                ft.Button("Import Backup (.json)", icon=ft.Icons.DOWNLOAD, bgcolor="#0F4C5C", color=ft.Colors.WHITE, width=230, on_click=handle_import_click)
+            ], tight=True, spacing=12),
+            actions=[ft.TextButton("Close", on_click=lambda e: setattr(b_dlg, 'open', False) or page.update())]
+        )
+        page.overlay.append(b_dlg)
+        b_dlg.open = True
+        page.update()
+    def manual_sync():
+        show_snackbar("Syncing in background...")
+        sync_in_background(on_complete=lambda: (show_home(), show_snackbar("Cloud Sync Completed!")))
 
     def show_home():
         if not state["unlocked"]:
@@ -86,16 +146,17 @@ def main(page: ft.Page):
 
         header = ft.Container(
             content=ft.Row([
-                ft.Image(src="icon.png", width=40, height=40, border_radius=8),
+                ft.Image(src="icon.png", width=38, height=38, border_radius=8),
                 ft.Column([
-                    ft.Text(assoc_name, size=17, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
-                    ft.Text("Cloud Synced • 5-Member Ledger", size=11, color="#A8DADC")
+                    ft.Text(assoc_name, size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.WHITE, max_lines=1, overflow=ft.TextOverflow.ELLIPSIS),
+                    ft.Text("Fast Local + Cloud Sync", size=11, color="#A8DADC")
                 ], expand=True, spacing=1),
-                ft.IconButton(ft.Icons.REFRESH, icon_color=ft.Colors.WHITE, tooltip="Sync Now", on_click=lambda e: (show_home(), show_snackbar("Synced with Cloud!"))),
+                ft.IconButton(ft.Icons.CLOUD_SYNC, icon_color=ft.Colors.WHITE, tooltip="Backup / Restore", on_click=lambda e: open_backup_dialog()),
+                ft.IconButton(ft.Icons.REFRESH, icon_color=ft.Colors.WHITE, tooltip="Sync Now", on_click=lambda e: manual_sync()),
                 ft.IconButton(ft.Icons.DARK_MODE if page.theme_mode == ft.ThemeMode.LIGHT else ft.Icons.LIGHT_MODE, icon_color=ft.Colors.WHITE, on_click=toggle_theme),
                 ft.IconButton(ft.Icons.SETTINGS, icon_color=ft.Colors.WHITE, on_click=lambda e: open_settings_dialog(page, assoc_name, curr, team_pin, show_home))
             ], spacing=0),
-            bgcolor="#0F4C5C", padding=ft.Padding(12, 10, 6, 10)
+            bgcolor="#0F4C5C", padding=ft.Padding(10, 10, 4, 10)
         )
 
         def open_all_report_menu():
@@ -171,9 +232,16 @@ def main(page: ft.Page):
                 )
             )
 
+        is_dark = page.theme_mode == ft.ThemeMode.DARK
         cat_row = ft.Container(
             content=ft.Row([
-                ft.Button(c, bgcolor="#0F4C5C" if state["category"] == c else ft.Colors.SURFACE, color=ft.Colors.WHITE if state["category"] == c else "#0F4C5C", height=36, on_click=lambda e, cname=c: (state.update({"category": cname}), show_home()))
+                ft.Button(
+                    c,
+                    bgcolor="#0F4C5C" if state["category"] == c else ("#1E293B" if is_dark else ft.Colors.SURFACE),
+                    color=ft.Colors.WHITE if state["category"] == c else ("#A8DADC" if is_dark else "#0F4C5C"),
+                    height=36,
+                    on_click=lambda e, cname=c: (state.update({"category": cname}), show_home())
+                )
                 for c in ["All", "Donors", "Dependents", "Others"]
             ], scroll=ft.ScrollMode.AUTO, spacing=8),
             padding=ft.Padding(12, 4, 12, 4)
@@ -196,5 +264,7 @@ def main(page: ft.Page):
 
     show_home()
 
-ft.run(main, assets_dir=os.path.join(os.path.dirname(__file__), "assets"))
-
+if os.name == "nt":
+    ft.run(main, view=ft.AppView.WEB_BROWSER, assets_dir=os.path.join(os.path.dirname(__file__), "assets"))
+else:
+    ft.run(main, assets_dir=os.path.join(os.path.dirname(__file__), "assets"))

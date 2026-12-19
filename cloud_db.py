@@ -1,6 +1,7 @@
 import sqlite3
 import json
 import time
+import threading
 import requests
 import urllib3
 
@@ -19,6 +20,8 @@ session.headers.update({
     "Prefer": "return=representation"
 })
 
+_sync_lock = threading.Lock()
+
 def get_local_db():
     conn = sqlite3.connect("fab_offline_sync.db", check_same_thread=False)
     c = conn.cursor()
@@ -30,11 +33,12 @@ def get_local_db():
     conn.commit()
     return conn
 
-def sync_now():
+def sync_now(on_complete=None):
+    if not _sync_lock.acquire(blocking=False):
+        return
     conn = get_local_db()
     c = conn.cursor()
     try:
-        # 1. Push Offline Pending Actions to Cloud
         c.execute("SELECT qid, action, payload FROM sync_queue ORDER BY qid ASC")
         for qid, action, payload_str in c.fetchall():
             p = json.loads(payload_str)
@@ -64,7 +68,6 @@ def sync_now():
                 c.execute("DELETE FROM sync_queue WHERE qid = ?", (qid,))
                 conn.commit()
 
-        # 2. Pull Latest Cloud Data when Queue is Empty
         c.execute("SELECT COUNT(*) FROM sync_queue")
         if c.fetchone()[0] == 0:
             rs = session.get(f"{SUPABASE_URL}/settings", timeout=5)
@@ -84,13 +87,19 @@ def sync_now():
             conn.commit()
     except Exception:
         pass
+    finally:
+        _sync_lock.release()
+        if on_complete:
+            on_complete()
+def sync_in_background(on_complete=None):
+    threading.Thread(target=sync_now, args=(on_complete,), daemon=True).start()
 
 def queue_action(action, payload):
     conn = get_local_db()
     c = conn.cursor()
     c.execute("INSERT INTO sync_queue (action, payload) VALUES (?, ?)", (action, json.dumps(payload)))
     conn.commit()
-    sync_now()
+    sync_in_background()
 
 def get_setting(key):
     conn = get_local_db()
@@ -107,7 +116,6 @@ def set_setting(key, val):
     queue_action("set_setting", {"key": key, "value": val})
 
 def get_all_members():
-    sync_now()
     conn = get_local_db()
     c = conn.cursor()
     c.execute("SELECT id, name, phone, category, offer_info FROM members ORDER BY id ASC")
@@ -176,3 +184,42 @@ def delete_transaction(tid):
     c.execute("DELETE FROM transactions WHERE id=?", (tid,))
     conn.commit()
     queue_action("delete_txn", {"id": tid})
+
+def export_backup_json():
+    conn = get_local_db()
+    c = conn.cursor()
+    c.execute("SELECT key, value FROM settings")
+    settings_data = [{"key": r[0], "value": r[1]} for r in c.fetchall()]
+    backup = {
+        "app": "Fab Ledger",
+        "exported_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        "settings": settings_data,
+        "members": get_all_members(),
+        "transactions": get_all_transactions()
+    }
+    return json.dumps(backup, indent=2, ensure_ascii=False)
+
+def import_backup_json(json_str):
+    data = json.loads(json_str)
+    if data.get("app") != "Fab Ledger":
+        raise ValueError("Invalid Fab Ledger backup file!")
+    conn = get_local_db()
+    c = conn.cursor()
+    c.execute("SELECT id FROM members")
+    existing_m = {r[0] for r in c.fetchall()}
+    c.execute("SELECT id FROM transactions")
+    existing_t = {r[0] for r in c.fetchall()}
+    added_m, added_t = 0, 0
+    for m in data.get("members", []):
+        if m["id"] not in existing_m:
+            c.execute("INSERT INTO members VALUES (?, ?, ?, ?, ?)", (m["id"], m["name"], m.get("phone", ""), m.get("category", "Others"), m.get("offer_info", "")))
+            c.execute("INSERT INTO sync_queue (action, payload) VALUES (?, ?)", ("add_member", json.dumps(m)))
+            added_m += 1
+    for t in data.get("transactions", []):
+        if t["id"] not in existing_t:
+            c.execute("INSERT INTO transactions VALUES (?, ?, ?, ?, ?, ?)", (t["id"], t["member_id"], t["type"], t["amount"], t.get("note", ""), t["date"]))
+            c.execute("INSERT INTO sync_queue (action, payload) VALUES (?, ?)", ("add_txn", json.dumps(t)))
+            added_t += 1
+    conn.commit()
+    sync_in_background()
+    return added_m, added_t
